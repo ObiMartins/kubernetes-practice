@@ -1,18 +1,25 @@
 const express = require("express");
 const app = express();
+
+const fs = require("fs");
+const path = require("path");
+const DATA_DIR = process.env.DATA_DIR || "/data";
+const COUNTER_FILE = path.join(DATA_DIR, "counter.txt");
+
 const PORT = process.env.PORT || 3000;
+const APP_ENV = process.env.APP_ENV || "local";
+const APP_MESSAGE = process.env.APP_MESSAGE || "Default student API";
+const API_KEY = process.env.API_KEY || "not-configured";
 app.use(express.json());
 app.get("/", (req, res) => {
 res.json({
-message: "EI Technologies Student API",
-environment: process.env.APP_ENV || "local",
+message: APP_MESSAGE,
+environment: APP_ENV,
+apiKeyConfigured: API_KEY !== "not-configured",
+status: "success",
 
-//EI Technologies | Week 11 Instructor Handout
-
-//Page 4
-
-version: "2.0.0",
-release: "week 12 rolling update"
+version: "3.0.0",
+release: "week 15 kustomize and promotion"
 });
 });
 app.get("/health", (req, res) => {
@@ -25,6 +32,27 @@ app.post("/hello", (req, res) => {
 const name = req.body.name || "Student";
 res.json({ message: `Hello, ${name}!` });
 });
+
+app.get("/counter", (req, res) => {
+fs.mkdirSync(DATA_DIR, { recursive: true });
+let count = 0;
+if (fs.existsSync(COUNTER_FILE)) {
+count = Number(fs.readFileSync(COUNTER_FILE, "utf8")) || 0;
+}
+res.json({ count });
+});
+
+app.post("/counter", (req, res) => {
+fs.mkdirSync(DATA_DIR, { recursive: true });
+let count = 0;
+if (fs.existsSync(COUNTER_FILE)) {
+count = Number(fs.readFileSync(COUNTER_FILE, "utf8")) || 0;
+}
+count += 1;
+fs.writeFileSync(COUNTER_FILE, String(count));
+res.json({ count, persisted: true });
+});
+
 app.listen(PORT, "0.0.0.0", () => {
 console.log(`Student API listening on port ${PORT}`);
 });
