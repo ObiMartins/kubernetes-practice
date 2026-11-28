@@ -17,9 +17,8 @@ message: APP_MESSAGE,
 environment: APP_ENV,
 apiKeyConfigured: API_KEY !== "not-configured",
 status: "success",
-
-version: "3.0.0",
-release: "week 15 kustomize and promotion"
+version: "6.0.0",
+release: "multi-environment-promotion"
 });
 });
 app.get("/health", (req, res) => {

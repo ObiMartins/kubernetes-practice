@@ -18,3 +18,7 @@ configMapGenerator:
 
 generatorOptions:
   disableNameSuffixHash: true
+images:
+- name: student-api
+  newName: student-api
+  newTag: "6.0"
