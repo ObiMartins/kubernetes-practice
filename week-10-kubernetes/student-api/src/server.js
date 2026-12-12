@@ -17,8 +17,8 @@ message: APP_MESSAGE,
 environment: APP_ENV,
 apiKeyConfigured: API_KEY !== "not-configured",
 status: "success",
-version: "6.0.0",
-release: "multi-environment-promotion"
+version: "8.0",
+release: "cloud application rollout completed"
 });
 });
 app.get("/health", (req, res) => {
