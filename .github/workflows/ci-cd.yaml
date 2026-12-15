@@ -22,7 +22,7 @@ jobs:
 
     defaults:
       run:
-        working-directory: week-10-kubernetes/student-api
+        working-directory: week-10-kubernetes/student-api/test
 
     steps:
       - name: Check out code
