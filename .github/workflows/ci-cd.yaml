@@ -4,7 +4,7 @@ name: Student API CI/CD
 on:
   push:
     branches:
-      - prod
+      - main
 
   pull_request:
     branches:
