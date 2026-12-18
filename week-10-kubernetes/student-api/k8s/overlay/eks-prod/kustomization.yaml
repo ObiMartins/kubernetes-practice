@@ -20,10 +20,5 @@ configMapGenerator:
 generatorOptions:
   disableNameSuffixHash: true
 
-images:
-  - name: student-api
-    newName: 841338716314.dkr.ecr.us-east-1.amazonaws.com/student-api
-    newTag: "8.0"
-
 patches:
   - path: service-loadbalancer-patch.yaml
