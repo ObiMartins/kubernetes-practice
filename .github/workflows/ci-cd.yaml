@@ -92,7 +92,7 @@ jobs:
 
       - name: Apply Kubernetes configuration
         run: |
-          kubectl apply -k k8s/overlay/eks-prod
+          kubectl apply -k week-10-kubernetes/student-api/k8s/overlay/eks-prod
 
       - name: Deploy exact CI image
         run: |
