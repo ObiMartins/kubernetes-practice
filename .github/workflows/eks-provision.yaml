@@ -1,0 +1,90 @@
+
+name: Provision Amazon EKS Cluster
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  EKS_CLUSTER: ei-student-eks
+
+jobs:
+  provision:
+    name: Create EKS Infrastructure
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_PROVISION_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: GitHubActionsEKSProvision
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      - name: Install eksctl
+        run: |
+          curl -sSL \
+            "https://github.com/eksctl-io/eksctl/releases/latest/download/eksctl_Linux_amd64.tar.gz" \
+            -o eksctl.tar.gz
+
+          tar -xzf eksctl.tar.gz
+          sudo install -m 0755 eksctl /usr/local/bin/eksctl
+          eksctl version
+
+      - name: Validate cluster configuration
+        run: |
+          test -f eks-cluster.yaml
+          eksctl create cluster \
+            -f eks-cluster.yaml \
+            --dry-run
+
+      - name: Check existing cluster
+        id: check
+        run: |
+          set +e
+          output=$(aws eks describe-cluster \
+            --name "$EKS_CLUSTER" \
+            --region "$AWS_REGION" 2>&1)
+          status=$?
+          set -e
+
+          if [ "$status" -eq 0 ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Cluster already exists."
+          elif echo "$output" | grep -q "ResourceNotFoundException"; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Cluster does not exist."
+          else
+            echo "$output"
+            exit 1
+          fi
+
+      - name: Create EKS cluster
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          eksctl create cluster \
+            -f eks-cluster.yaml \
+            --wait
+
+      - name: Verify EKS cluster
+        run: |
+          aws eks describe-cluster \
+            --name "$EKS_CLUSTER" \
+            --region "$AWS_REGION" \
+            --query 'cluster.{Name:name,Status:status,Version:version}' \
+            --output table
+
+          eksctl get nodegroup \
+            --cluster "$EKS_CLUSTER" \
+            --region "$AWS_REGION"
+

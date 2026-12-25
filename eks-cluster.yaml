@@ -8,7 +8,7 @@ metadata:
 managedNodeGroups:
   - name: student-workers
     instanceType: t3.medium
-    desiredCapacity: 2
+    desiredCapacity: 1
     minSize: 1
     maxSize: 3
     volumeSize: 20
