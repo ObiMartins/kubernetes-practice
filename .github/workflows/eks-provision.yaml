@@ -18,9 +18,18 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Download repository files
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 2. Display GitHub Actions identity
+      - name: Display GitHub OIDC context
+        run: |
+          echo "Repository: $GITHUB_REPOSITORY"
+          echo "Ref: $GITHUB_REF"
+          echo "Event: $GITHUB_EVENT_NAME"
+
+      # 3. Authenticate with AWS using GitHub OIDC
       - name: Configure AWS credentials using OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -28,15 +37,12 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: GitHubActionsEKSProvision
 
-      - name: Display GitHub OIDC context
-        run: |
-          echo "Repository: $GITHUB_REPOSITORY"
-          echo "Ref: $GITHUB_REF"
-          echo "Event: $GITHUB_EVENT_NAME"
-
+      # 4. Verify AWS identity
       - name: Verify AWS identity
-        run: aws sts get-caller-identity
+        run: |
+          aws sts get-caller-identity
 
+      # 5. Install eksctl
       - name: Install eksctl
         run: |
           curl -sSL \
@@ -44,37 +50,52 @@ jobs:
             -o eksctl.tar.gz
 
           tar -xzf eksctl.tar.gz
+
           sudo install -m 0755 eksctl /usr/local/bin/eksctl
+
           eksctl version
 
+      # 6. Validate EKS cluster configuration
       - name: Validate cluster configuration
         run: |
           test -f eks-cluster.yaml
+
           eksctl create cluster \
             -f eks-cluster.yaml \
             --dry-run
 
+      # 7. Check whether EKS cluster already exists
       - name: Check existing cluster
         id: check
         run: |
           set +e
+
           output=$(aws eks describe-cluster \
             --name "$EKS_CLUSTER" \
             --region "$AWS_REGION" 2>&1)
+
           status=$?
+
           set -e
 
           if [ "$status" -eq 0 ]; then
+
             echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "Cluster already exists."
+            echo "EKS cluster already exists."
+
           elif echo "$output" | grep -q "ResourceNotFoundException"; then
+
             echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "Cluster does not exist."
+            echo "EKS cluster does not exist. Provisioning required."
+
           else
+
             echo "$output"
             exit 1
+
           fi
 
+      # 8. Create EKS cluster
       - name: Create EKS cluster
         if: steps.check.outputs.exists == 'false'
         run: |
@@ -82,6 +103,7 @@ jobs:
             -f eks-cluster.yaml \
             --wait
 
+      # 9. Verify EKS cluster
       - name: Verify EKS cluster
         run: |
           aws eks describe-cluster \
