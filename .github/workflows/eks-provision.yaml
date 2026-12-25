@@ -22,7 +22,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Display GitHub Actions identity
+      # 2. Display GitHub Actions identity BEFORE AWS authentication
       - name: Display GitHub OIDC context
         run: |
           echo "Repository: $GITHUB_REPOSITORY"
