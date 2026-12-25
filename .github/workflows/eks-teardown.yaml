@@ -1,0 +1,132 @@
+```yaml
+name: Teardown Amazon EKS Cluster
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_cluster_name:
+        description: "Type ei-student-eks to confirm cluster deletion"
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  EKS_CLUSTER: ei-student-eks
+
+jobs:
+  teardown:
+    name: Destroy EKS Infrastructure
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      # 1. Download repository files
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Display GitHub Actions identity
+      - name: Display GitHub context
+        run: |
+          echo "Repository: $GITHUB_REPOSITORY"
+          echo "Branch: $GITHUB_REF"
+          echo "Event: $GITHUB_EVENT_NAME"
+
+      # 3. Confirm the intended cluster
+      - name: Confirm cluster deletion
+        env:
+          CONFIRM_CLUSTER_NAME: ${{ inputs.confirm_cluster_name }}
+        run: |
+          if [ "$CONFIRM_CLUSTER_NAME" != "$EKS_CLUSTER" ]; then
+            echo "Cluster name confirmation failed."
+            echo "Expected: $EKS_CLUSTER"
+            exit 1
+          fi
+
+          echo "Cluster deletion confirmed."
+
+      # 4. Authenticate with AWS using GitHub OIDC
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_PROVISION_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: GitHubActionsEKSTeardown
+
+      # 5. Verify AWS identity
+      - name: Verify AWS identity
+        run: |
+          aws sts get-caller-identity
+
+      # 6. Install eksctl
+      - name: Install eksctl
+        run: |
+          curl -sSL \
+            "https://github.com/eksctl-io/eksctl/releases/latest/download/eksctl_Linux_amd64.tar.gz" \
+            -o eksctl.tar.gz
+
+          tar -xzf eksctl.tar.gz
+
+          sudo install -m 0755 eksctl /usr/local/bin/eksctl
+
+          eksctl version
+
+      # 7. Check whether the cluster exists
+      - name: Check existing EKS cluster
+        id: check
+        run: |
+          set +e
+
+          output=$(aws eks describe-cluster \
+            --name "$EKS_CLUSTER" \
+            --region "$AWS_REGION" 2>&1)
+
+          status=$?
+
+          set -e
+
+          if [ "$status" -eq 0 ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "EKS cluster exists."
+          elif echo "$output" | grep -q "ResourceNotFoundException"; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "EKS cluster does not exist."
+          else
+            echo "$output"
+            exit 1
+          fi
+
+      # 8. Delete EKS cluster and managed node groups
+      - name: Delete EKS infrastructure
+        if: steps.check.outputs.exists == 'true'
+        run: |
+          eksctl delete cluster \
+            -f eks-cluster.yaml \
+            --wait
+
+      # 9. Verify cluster deletion
+      - name: Verify EKS cluster deletion
+        if: steps.check.outputs.exists == 'true'
+        run: |
+          if aws eks describe-cluster \
+            --name "$EKS_CLUSTER" \
+            --region "$AWS_REGION" 2>/dev/null; then
+
+            echo "ERROR: EKS cluster still exists."
+            exit 1
+
+          else
+            echo "EKS cluster deletion has completed."
+          fi
+
+      # 10. Report result
+      - name: Teardown summary
+        run: |
+          echo "=================================="
+          echo "EKS TEARDOWN WORKFLOW COMPLETED"
+          echo "Cluster: $EKS_CLUSTER"
+          echo "Region: $AWS_REGION"
+          echo "=================================="
