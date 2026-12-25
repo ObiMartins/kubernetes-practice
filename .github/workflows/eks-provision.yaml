@@ -100,8 +100,7 @@ jobs:
         if: steps.check.outputs.exists == 'false'
         run: |
           eksctl create cluster \
-            -f eks-cluster.yaml \
-            --wait
+            -f eks-cluster.yaml
 
       # 9. Verify EKS cluster
       - name: Verify EKS cluster
