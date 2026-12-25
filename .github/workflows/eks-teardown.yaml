@@ -1,4 +1,3 @@
-```yaml
 name: Teardown Amazon EKS Cluster
 
 on:
