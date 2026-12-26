@@ -27,7 +27,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Display GitHub Actions identity
+      # 2. Display GitHub context
       - name: Display GitHub context
         run: |
           echo "Repository: $GITHUB_REPOSITORY"
@@ -47,7 +47,7 @@ jobs:
 
           echo "Cluster deletion confirmed."
 
-      # 4. Authenticate with AWS using GitHub OIDC
+      # 4. Authenticate with AWS using OIDC
       - name: Configure AWS credentials using OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -110,15 +110,24 @@ jobs:
       - name: Verify EKS cluster deletion
         if: steps.check.outputs.exists == 'true'
         run: |
-          if aws eks describe-cluster \
-            --name "$EKS_CLUSTER" \
-            --region "$AWS_REGION" 2>/dev/null; then
+          set +e
 
+          output=$(aws eks describe-cluster \
+            --name "$EKS_CLUSTER" \
+            --region "$AWS_REGION" 2>&1)
+
+          status=$?
+
+          set -e
+
+          if [ "$status" -eq 0 ]; then
             echo "ERROR: EKS cluster still exists."
             exit 1
-
+          elif echo "$output" | grep -q "ResourceNotFoundException"; then
+            echo "Confirmed: EKS cluster no longer exists."
           else
-            echo "EKS cluster deletion has completed."
+            echo "$output"
+            exit 1
           fi
 
       # 10. Report result
