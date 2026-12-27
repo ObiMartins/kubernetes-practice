@@ -21,4 +21,4 @@ generatorOptions:
 images:
 - name: student-api
   newName: student-api
-  newTag: "6.0"
+  newTag: "5.0"
