@@ -1,0 +1,27 @@
+replicaCount: 2
+
+image:
+  repository: REPLACE_WITH_ECR_URI/student-api
+  tag: "latest"
+  pullPolicy: IfNotPresent
+
+service:
+  type: LoadBalancer
+  port: 80
+  targetPort: 3000
+
+app:
+  environment: production
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+serviceAccount:
+  create: true
+  automount: true
+  name: ""
