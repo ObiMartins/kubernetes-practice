@@ -29,6 +29,23 @@ spec:
             - name: NODE_ENV
               value: {{ .Values.app.environment | quote }}
 
+          readinessProbe:
+            httpGet:
+              path: /health
+              port:  {{ .Values.service.targetPort }}
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+
+          livenessProbe:
+            httpGet:
+              path: /health
+              port:  {{ .Values.service.targetPort }}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
 
