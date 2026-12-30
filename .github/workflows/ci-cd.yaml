@@ -1,24 +1,83 @@
-
-name: Student API CI/CD
+name: Student API CI/CD - Kustomize
 
 on:
   push:
     branches:
       - main
 
-  pull_request:
-    branches:
-      - main
-
   workflow_dispatch:
 
 permissions:
-  id-token: write
   contents: read
+  pull-requests: read
 
 jobs:
+
+  # ==========================================
+  # JOB 1: DETERMINE DEPLOYMENT METHOD
+  # ==========================================
+
+  check-trigger:
+    name: Determine Deployment Method
+
+    if: github.ref == 'refs/heads/main'
+
+    runs-on: ubuntu-latest
+
+    outputs:
+      deploy_kustomize: ${{ steps.check.outputs.deploy_kustomize }}
+
+    steps:
+      - name: Check deployment trigger
+        id: check
+
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+        run: |
+          set -euo pipefail
+
+          echo "Event: $GITHUB_EVENT_NAME"
+          echo "Branch: $GITHUB_REF"
+          echo "Commit: $GITHUB_SHA"
+
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "Manual Kustomize deployment requested"
+            echo "deploy_kustomize=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          PR_COUNT=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq '[.[] | select(
+              .merged_at != null and
+              .base.ref == "main"
+            )] | length' | awk '{sum += $1} END {print sum+0}')
+
+          if [ "$PR_COUNT" -gt 0 ]; then
+            echo "Merged pull request detected"
+            echo "Kustomize deployment will be skipped"
+            echo "deploy_kustomize=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "No merged pull request association detected"
+            echo "Kustomize deployment will proceed"
+            echo "deploy_kustomize=true" >> "$GITHUB_OUTPUT"
+          fi
+
+
+  # ==========================================
+  # JOB 2: CONTINUOUS INTEGRATION
+  # ==========================================
+
   ci:
     name: Build and Test
+
+    needs: check-trigger
+
+    if: >
+      github.ref == 'refs/heads/main' &&
+      needs.check-trigger.outputs.deploy_kustomize == 'true'
+
     runs-on: ubuntu-latest
 
     defaults:
@@ -45,11 +104,27 @@ jobs:
       - name: Build Docker image
         run: docker build -t student-api:${{ github.sha }} .
 
+
+  # ==========================================
+  # JOB 3: CONTINUOUS DEPLOYMENT
+  # ==========================================
+
   deploy:
-    name: Deploy to Amazon EKS
+    name: Deploy to Amazon EKS with Kustomize
+
     needs: ci
-    if: github.event_name != 'pull_request'
+
+    if: github.ref == 'refs/heads/main'
+
     runs-on: ubuntu-latest
+
+    permissions:
+      id-token: write
+      contents: read
+
+    concurrency:
+      group: student-api-kustomize-production
+      cancel-in-progress: false
 
     steps:
       - name: Check out code
@@ -68,15 +143,22 @@ jobs:
         id: ecr-login
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build and push immutable image
+      - name: Build and push commit-SHA image
         env:
           ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
           ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
           IMAGE_TAG: ${{ github.sha }}
+
         run: |
-          docker build -t "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" ./week-10-kubernetes/student-api
-          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
-          echo "IMAGE_URI=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> "$GITHUB_ENV"
+          IMAGE_URI="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+
+          docker build \
+            -t "$IMAGE_URI" \
+            ./week-10-kubernetes/student-api
+
+          docker push "$IMAGE_URI"
+
+          echo "IMAGE_URI=$IMAGE_URI" >> "$GITHUB_ENV"
 
       - name: Show published image
         run: echo "$IMAGE_URI"
@@ -92,9 +174,10 @@ jobs:
 
       - name: Apply Kubernetes configuration
         run: |
-          kubectl apply -k week-10-kubernetes/student-api/k8s/overlay/eks-prod
+          kubectl apply -k \
+            week-10-kubernetes/student-api/k8s/overlay/eks-prod
 
-      - name: Deploy exact CI image
+      - name: Deploy exact commit-SHA image
         run: |
           kubectl set image deployment/student-api \
             student-api="$IMAGE_URI" \
@@ -108,34 +191,356 @@ jobs:
 
       - name: Verify deployed image
         run: |
-          kubectl get deployment student-api -n prod \
-            -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+          DEPLOYED_IMAGE=$(kubectl get deployment student-api \
+            -n prod \
+            -o jsonpath='{.spec.template.spec.containers[?(@.name=="student-api")].image}')
+
+          echo "Expected image: $IMAGE_URI"
+          echo "Deployed image: $DEPLOYED_IMAGE"
+
+          if [ "$DEPLOYED_IMAGE" != "$IMAGE_URI" ]; then
+            echo "Image verification failed"
+            exit 1
+          fi
+
+          echo "Image verification successful"
 
           kubectl get pods -n prod -o wide
           kubectl get svc student-api-service -n prod
 
       - name: Verify application health
         run: |
-          LB_HOST=$(kubectl get svc student-api-service -n prod -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+          for attempt in {1..30}; do
 
-          if [ -z "$LB_HOST" ]; then
-            echo "Load balancer hostname is not available"
-            exit 1
-          fi
+            LB_HOST=$(kubectl get svc student-api-service \
+              -n prod \
+              -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
 
-          echo "Testing http://$LB_HOST/health"
+            if [ -z "$LB_HOST" ]; then
+              echo "Waiting for load balancer hostname..."
+            else
+              echo "Testing http://$LB_HOST/health"
 
-          for attempt in {1..12}; do
-            if curl --fail --silent --show-error "http://$LB_HOST/health"; then
-              echo "Application health check passed"
-              exit 0
+              if curl --fail --silent --show-error \
+                --connect-timeout 5 \
+                --max-time 10 \
+                "http://$LB_HOST/health"; then
+
+                echo ""
+                echo "Application health check passed"
+                exit 0
+              fi
             fi
 
-            echo "Health check attempt $attempt failed; retrying..."
+            echo "Attempt $attempt failed; retrying..."
             sleep 10
           done
 
           echo "Application health verification failed"
           exit 1
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
