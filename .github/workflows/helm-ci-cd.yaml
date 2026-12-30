@@ -1,0 +1,278 @@
+name: Student API CI/CD - Helm
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - closed
+
+permissions:
+  contents: read
+
+env:
+  HELM_RELEASE: student-api-prod
+  HELM_NAMESPACE: helm-prod
+  HELM_CHART: week-10-kubernetes/helm/student-api
+  HELM_VALUES: week-10-kubernetes/helm/environments/prod-values.yaml
+
+jobs:
+
+  # ==========================================
+  # JOB 1: CONTINUOUS INTEGRATION
+  # ==========================================
+
+  ci:
+    name: Build and Test
+
+    if: >
+      github.event.pull_request.head.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'closed' ||
+      github.event.pull_request.merged == true)
+
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: week-10-kubernetes/student-api
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: week-10-kubernetes/student-api/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build Docker image
+        run: docker build -t student-api:${{ github.sha }} .
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v4.3.1'
+
+      - name: Lint Helm chart
+        working-directory: ${{ github.workspace }}
+        run: |
+          helm lint "$HELM_CHART" \
+            -f "$HELM_VALUES"
+
+      - name: Render Helm templates
+        working-directory: ${{ github.workspace }}
+        run: |
+          helm template "$HELM_RELEASE" "$HELM_CHART" \
+            --namespace "$HELM_NAMESPACE" \
+            -f "$HELM_VALUES"
+
+
+  # ==========================================
+  # JOB 2: CONTINUOUS DEPLOYMENT WITH HELM
+  # ==========================================
+
+  deploy:
+    name: Deploy to Amazon EKS with Helm
+
+    needs: ci
+
+    if: >
+      github.event.action == 'closed' &&
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.head.ref == 'dev' &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.ref == 'refs/heads/main'
+
+    runs-on: ubuntu-latest
+
+    permissions:
+      id-token: write
+      contents: read
+
+    environment: helm-production
+
+    concurrency:
+      group: student-api-helm-production
+      cancel-in-progress: false
+
+    steps:
+      - name: Check out merged code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+
+      - name: Configure AWS credentials with OIDC
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      - name: Log in to Amazon ECR
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and publish commit-SHA image
+        env:
+          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          IMAGE_TAG: ${{ github.event.pull_request.merge_commit_sha }}
+
+        run: |
+          set -euo pipefail
+
+          IMAGE_REPOSITORY="$ECR_REGISTRY/$ECR_REPOSITORY"
+          IMAGE_URI="$IMAGE_REPOSITORY:$IMAGE_TAG"
+
+          if RESULT=$(aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag="$IMAGE_TAG" 2>&1); then
+
+            echo "Image already exists in ECR"
+            echo "Reusing $IMAGE_URI"
+
+          elif [[ "$RESULT" == *"ImageNotFoundException"* ]]; then
+
+            echo "Building new Docker image"
+
+            docker build \
+              -t "$IMAGE_URI" \
+              ./week-10-kubernetes/student-api
+
+            docker push "$IMAGE_URI"
+
+          else
+
+            echo "$RESULT"
+            exit 1
+
+          fi
+
+          echo "IMAGE_REPOSITORY=$IMAGE_REPOSITORY" >> "$GITHUB_ENV"
+          echo "IMAGE_TAG=$IMAGE_TAG" >> "$GITHUB_ENV"
+          echo "IMAGE_URI=$IMAGE_URI" >> "$GITHUB_ENV"
+
+      - name: Show published image
+        run: |
+          echo "Image repository: $IMAGE_REPOSITORY"
+          echo "Image tag: $IMAGE_TAG"
+          echo "Image URI: $IMAGE_URI"
+
+      - name: Configure kubectl for EKS
+        run: |
+          aws eks update-kubeconfig \
+            --name "${{ vars.EKS_CLUSTER }}" \
+            --region "${{ vars.AWS_REGION }}"
+
+          kubectl config current-context
+          kubectl get nodes
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v4.3.1'
+
+      - name: Verify Helm installation
+        run: helm version
+
+      - name: Deploy Student API with Helm
+        run: |
+          helm upgrade --install "$HELM_RELEASE" "$HELM_CHART" \
+            --namespace "$HELM_NAMESPACE" \
+            --create-namespace \
+            -f "$HELM_VALUES" \
+            --set-string image.repository="$IMAGE_REPOSITORY" \
+            --set-string image.tag="$IMAGE_TAG" \
+            --wait \
+            --rollback-on-failure \
+            --timeout 10m
+
+      - name: Verify Helm release
+        run: |
+          helm list -n "$HELM_NAMESPACE"
+
+          helm status "$HELM_RELEASE" \
+            -n "$HELM_NAMESPACE"
+
+          helm history "$HELM_RELEASE" \
+            -n "$HELM_NAMESPACE"
+
+      - name: Wait for application rollout
+        run: |
+          kubectl rollout status deployment/student-api-prod \
+            -n "$HELM_NAMESPACE" \
+            --timeout=180s
+
+      - name: Verify deployed image
+        run: |
+          DEPLOYED_IMAGE=$(kubectl get deployment student-api-prod \
+            -n "$HELM_NAMESPACE" \
+            -o jsonpath='{.spec.template.spec.containers[0].image}')
+
+          echo "Expected image: $IMAGE_URI"
+          echo "Deployed image: $DEPLOYED_IMAGE"
+
+          if [ "$DEPLOYED_IMAGE" != "$IMAGE_URI" ]; then
+            echo "Image verification failed"
+            exit 1
+          fi
+
+          echo "Image verification successful"
+
+          kubectl get deployments -n "$HELM_NAMESPACE"
+          kubectl get pods -n "$HELM_NAMESPACE" -o wide
+          kubectl get svc -n "$HELM_NAMESPACE"
+
+      - name: Verify application health
+        run: |
+          for attempt in {1..30}; do
+
+            LB_HOST=$(kubectl get svc student-api-service \
+              -n "$HELM_NAMESPACE" \
+              -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+
+            if [ -z "$LB_HOST" ]; then
+
+              echo "Waiting for load balancer hostname..."
+
+            else
+
+              echo "Testing http://$LB_HOST/health"
+
+              if curl --fail --silent --show-error \
+                --connect-timeout 5 \
+                --max-time 10 \
+                "http://$LB_HOST/health"; then
+
+                echo ""
+                echo "Application health check passed"
+                exit 0
+
+              fi
+
+            fi
+
+            echo "Attempt $attempt failed; retrying..."
+            sleep 10
+
+          done
+
+          echo "Application health verification failed"
+          exit 1

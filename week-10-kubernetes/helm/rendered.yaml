@@ -1,0 +1,60 @@
+---
+# Source: student-api/templates/service.yaml
+apiVersion: v1
+kind: Service
+
+metadata:
+  name: student-api-service
+
+spec:
+  type: LoadBalancer
+
+  selector:
+    app: student-api
+
+  ports:
+    - port: 80
+      targetPort: 3000
+      protocol: TCP
+
+
+---
+# Source: student-api/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+
+metadata:
+  name: student-api
+
+spec:
+  replicas: 2
+
+  selector:
+    matchLabels:
+      app: student-api
+
+  template:
+    metadata:
+      labels:
+        app: student-api
+
+    spec:
+      containers:
+        - name: student-api
+          image: "REPLACE_WITH_ECR_URI/student-api:latest"
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - containerPort: 3000
+
+          env:
+            - name: NODE_ENV
+              value: "production"
+
+          resources:
+            limits:
+              cpu: 500m
+              memory: 256Mi
+            requests:
+              cpu: 100m
+              memory: 128Mi

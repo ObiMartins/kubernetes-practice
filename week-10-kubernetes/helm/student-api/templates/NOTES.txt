@@ -1,0 +1,15 @@
+
+Student API has been deployed successfully!
+
+Check the deployment:
+
+  kubectl get deployment
+
+Check the Pods:
+
+  kubectl get pods
+
+Check the Service:
+
+  kubectl get services
+
